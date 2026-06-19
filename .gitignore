@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+.claude/
+*.log
+
+# AgentOS Data Layer Symlinks
+STATUS.md
+memory

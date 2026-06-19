@@ -1,0 +1,16 @@
+{
+  "name": "hanzi-gene-database",
+  "version": "1.0.0",
+  "description": "精通文字學、訓詁學、文獻學以及知識圖譜設計的漢字基因庫系統",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build": "echo no_build"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "@google/generative-ai": "^0.11.4"
+  }
+}
