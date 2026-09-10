@@ -46,6 +46,98 @@ if (!apiKey) {
   console.error('⚠️ GEMINI_API_KEY is not defined in .env! AI analysis will fail.');
 }
 const genAI = new GoogleGenerativeAI(apiKey || '');
+const AUTO_CRAWL_ENABLED = process.env.AUTO_CRAWL_ENABLED !== '0';
+const AUTO_CRAWL_INTERVAL_MS = Math.max(15000, Number(process.env.AUTO_CRAWL_INTERVAL_MS || 45000));
+let autoCrawlTimer = null;
+let aiBusy = false;
+
+function isCrawlableWord(word) {
+  return typeof word === 'string' && /^[\u4E00-\u9FFF]$/.test(word.trim());
+}
+
+function buildExistingWordList(db) {
+  return (db.nodes || []).filter(n => n?.details).map(n => n.id);
+}
+
+function applyAiResultToDatabase(db, targetWord, aiResult) {
+  const existingNode = db.nodes.find(n => n.id === targetWord);
+
+  if (existingNode) {
+    existingNode.details = aiResult.details;
+    existingNode.label = aiResult.label || targetWord;
+  } else {
+    db.nodes.push({
+      id: targetWord,
+      label: aiResult.label || targetWord,
+      details: aiResult.details
+    });
+  }
+
+  if (aiResult.connections && Array.isArray(aiResult.connections)) {
+    for (const conn of aiResult.connections) {
+      if (!conn.target || conn.target === targetWord) continue;
+
+      const targetNodeExists = db.nodes.some(n => n.id === conn.target);
+      if (!targetNodeExists) {
+        db.nodes.push({
+          id: conn.target,
+          label: conn.target,
+          details: null
+        });
+      }
+
+      const edgeExists = db.edges.some(
+        e => (e.from === targetWord && e.to === conn.target) ||
+             (e.from === conn.target && e.to === targetWord)
+      );
+      if (!edgeExists) {
+        db.edges.push({
+          from: targetWord,
+          to: conn.target,
+          type: conn.type || '血緣'
+        });
+      }
+    }
+  }
+
+  return db;
+}
+
+function scheduleAutoCrawl(delay = AUTO_CRAWL_INTERVAL_MS) {
+  if (!AUTO_CRAWL_ENABLED) return;
+  clearTimeout(autoCrawlTimer);
+  autoCrawlTimer = setTimeout(runAutoCrawlTick, delay);
+}
+
+async function runAutoCrawlTick() {
+  if (!AUTO_CRAWL_ENABLED) return;
+  if (aiBusy) {
+    scheduleAutoCrawl();
+    return;
+  }
+
+  const db = readDatabase();
+  const nextNode = (db.nodes || []).find(n => n && !n.details && isCrawlableWord(n.id));
+  if (!nextNode) {
+    scheduleAutoCrawl();
+    return;
+  }
+
+  aiBusy = true;
+  try {
+    const targetWord = nextNode.id;
+    console.log(`🤖 Auto-crawling "${targetWord}"...`);
+    const aiResult = await analyzeHanziWithAI(targetWord, buildExistingWordList(db));
+    applyAiResultToDatabase(db, targetWord, aiResult);
+    writeDatabase(db);
+    console.log(`✅ Auto-crawled "${targetWord}"`);
+  } catch (error) {
+    console.warn(`⚠️ Auto-crawl failed: ${error.message}`);
+  } finally {
+    aiBusy = false;
+    scheduleAutoCrawl();
+  }
+}
 
 // 調用 Gemini 分析漢字的函數
 async function analyzeHanziWithAI(word, existingWords) {
@@ -70,7 +162,29 @@ async function analyzeHanziWithAI(word, existingWords) {
     "sixia_type": "[象形 / 指事 / 會意 / 形聲 / 轉注 / 假借]",
     "structure_analysis": "[詳細描述最早字形如甲骨文或金文的構形邏輯、畫了什麼、代表什麼概念]",
     "earliest_period": "[如：商代甲骨文 / 西周金文 / 春秋戰國簡帛 / 秦代小篆]",
+    "first_record_source": "[最早出處的書名、篇名或文獻名稱]",
     "first_record": "[指出該字在傳世經典如《詩經》、《尚書》、《左傳》等中最古老的記載與原句，並附白話釋義]",
+    "first_record_year": "[最早出處的大略年代，如：約前5世紀 / 西漢 / 東晉 / 晚清；若不可考請寫待考]",
+    "surname_info": {
+      "is_surname": true,
+      "bai_jia_xing": "[是否收錄於《百家姓》或相關姓氏說明]",
+      "bai_jia_xing_order": "[如：第20位；不確定可寫常見單姓]",
+      "origin_summary": "[姓氏源流、得姓來源、改姓或避諱來源]",
+      "gentry": "[郡望或主要望族，如：汝南、琅琊；不確定可寫待補]",
+      "representative_people": ["[代表人物1]", "[代表人物2]"],
+      "note": "[若此字可作姓氏，請簡述姓氏來源、常見族源或郡望；不要只寫可作姓氏帶過]"
+    },
+    "group_info": {
+      "groups": [
+        {
+          "group_name": "[如：十二地支 / 十二長生 / 姓氏 / 百家姓]",
+          "group_type": "[如：傳統曆法群組 / 姓氏群組 / 命理群組 / 類屬群組]",
+          "summary": "[此群組的總體說明與規則]",
+          "members": ["[成員1]", "[成員2]"],
+          "note": "[若此字屬於群組，請簡述其在群組中的角色或位置]"
+        }
+      ]
+    },
     "semantic_tree": [
       {
         "level": "層級一：本義",
@@ -103,26 +217,68 @@ async function analyzeHanziWithAI(word, existingWords) {
 
 【注意事項】
 - "connections" 中您可以列出與目標字「${word}」有字族關係的字（如：它的部首偏旁、分化字、同源字等）。這些關聯字即便現在不在已存在列表 [ ${existingWords.join(', ')} ] 中也可以列出。我們會將它們作為未解析節點繪製在關係網中。請列出最關鍵的 2 到 5 個關聯字，不要過多。
+- 如果目標字本身是常見姓氏或可作姓氏，務必完整填寫 "surname_info"（不要只寫可作姓氏帶過），並盡量補上《百家姓》收錄說明、常見源流或郡望線索。
+- 如果目標字屬於可被放入固定群組的字（例如十二地支、十二長生、姓氏群組等），請補上 "group_info"；若目標本身就是群組標題，也請列出可見成員。
 - 確保輸出的 JSON 格式絕對正確，所有的 key 與 string 都要用雙引號包覆。
 `;
 
   let responseText = '';
-  // 嘗試使用 gemini-2.5-flash，若失敗則使用 gemini-1.5-flash
-  try {
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-    const result = await model.generateContent({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: 'application/json' }
-    });
-    responseText = result.response.text();
-  } catch (err) {
-    console.warn('⚠️ gemini-2.5-flash failed, falling back to gemini-1.5-flash:', err.message);
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
-    const result = await model.generateContent({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: 'application/json' }
-    });
-    responseText = result.response.text();
+  const candidateModels = [
+    'gemini-3.5-flash',
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-flash-latest',
+    'gemini-2.5-flash-lite'
+  ];
+
+  let success = false;
+  let lastError = null;
+
+  for (const modelName of candidateModels) {
+    try {
+      console.log(`🤖 Attempting Gemini analysis with model (fetch): ${modelName}...`);
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          contents: [{
+            role: 'user',
+            parts: [{ text: prompt }]
+          }],
+          generationConfig: {
+            responseMimeType: 'application/json'
+          }
+        })
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        const errorMsg = errorData.error?.message || `HTTP error! status: ${response.status}`;
+        throw new Error(errorMsg);
+      }
+
+      const data = await response.json();
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        throw new Error('Empty response or invalid format from Gemini API');
+      }
+
+      responseText = text;
+      success = true;
+      console.log(`✅ Gemini analysis succeeded with model: ${modelName}`);
+      break;
+    } catch (err) {
+      lastError = err;
+      console.warn(`⚠️ Model ${modelName} failed:`, err.message);
+    }
+  }
+
+  if (!success) {
+    throw new Error(`All candidate Gemini models failed. Last error: ${lastError ? lastError.message : 'Unknown error'}`);
   }
 
   // 清理可能存在的 markdown code block 標記
@@ -167,53 +323,16 @@ router.post('/analyze', async (req, res) => {
     return res.json({ success: true, isNew: false, graph: db, target: existingNode });
   }
 
+  if (aiBusy) {
+    return res.status(429).json({ error: '系統正在慢速擴充中，請稍後再試。' });
+  }
+
+  aiBusy = true;
   try {
-    const existingWordList = db.nodes.filter(n => n.details).map(n => n.id);
+    const existingWordList = buildExistingWordList(db);
     console.log(`🤖 Analyzing "${targetWord}" via Gemini API...`);
     const aiResult = await analyzeHanziWithAI(targetWord, existingWordList);
-    
-    // 2. 將新解析出的節點資料合併到資料庫
-    // 如果原先是未解析節點，則填寫 details
-    if (existingNode) {
-      existingNode.details = aiResult.details;
-      existingNode.label = aiResult.label || targetWord;
-    } else {
-      db.nodes.push({
-        id: targetWord,
-        label: aiResult.label || targetWord,
-        details: aiResult.details
-      });
-    }
-
-    // 3. 處理關聯節點與邊
-    if (aiResult.connections && Array.isArray(aiResult.connections)) {
-      for (const conn of aiResult.connections) {
-        if (!conn.target || conn.target === targetWord) continue;
-
-        // 確保關聯的目標節點存在，如果不存在，建立為「未解析節點」
-        const targetNodeExists = db.nodes.some(n => n.id === conn.target);
-        if (!targetNodeExists) {
-          db.nodes.push({
-            id: conn.target,
-            label: conn.target,
-            details: null // 代表未解析
-          });
-        }
-
-        // 建立雙向或單向的邊，防重
-        const edgeExists = db.edges.some(
-          e => (e.from === targetWord && e.to === conn.target) || 
-               (e.from === conn.target && e.to === targetWord)
-        );
-        if (!edgeExists) {
-          db.edges.push({
-            from: targetWord,
-            to: conn.target,
-            type: conn.type || '血緣'
-          });
-        }
-      }
-    }
+    applyAiResultToDatabase(db, targetWord, aiResult);
 
     writeDatabase(db);
     res.json({
@@ -226,6 +345,75 @@ router.post('/analyze', async (req, res) => {
   } catch (error) {
     console.error('Error analyzing Hanzi:', error);
     res.status(500).json({ error: 'AI 分析漢字失敗，請稍後再試。', details: error.message });
+  } finally {
+    aiBusy = false;
+    scheduleAutoCrawl();
+  }
+});
+
+// 手動更新/指正漢字屬性
+router.post('/update', (req, res) => {
+  const { id, details } = req.body;
+  if (!id || typeof id !== 'string' || id.trim().length !== 1) {
+    return res.status(400).json({ error: '請提供有效的單個漢字 ID。' });
+  }
+  if (!details || typeof details !== 'object') {
+    return res.status(400).json({ error: '請提供完整的 details 數據。' });
+  }
+
+  const targetWord = id.trim();
+  const db = readDatabase();
+
+  const node = db.nodes.find(n => n.id === targetWord);
+  if (!node) {
+    return res.status(404).json({ error: '找不到該漢字節點。' });
+  }
+
+  // 覆寫 details 數據
+  node.details = details;
+  if (details.label) {
+    node.label = details.label;
+  }
+
+  // 同步更新 connections 到 edges
+  if (details.connections && Array.isArray(details.connections)) {
+    // 清除由該漢字發起的舊關聯線 (from === targetWord)
+    db.edges = db.edges.filter(e => e.from !== targetWord);
+
+    for (const conn of details.connections) {
+      if (!conn.target || conn.target === targetWord) continue;
+
+      // 確保關聯目標節點存在，不存在則新增為未解析節點
+      const targetNodeExists = db.nodes.some(n => n.id === conn.target);
+      if (!targetNodeExists) {
+        db.nodes.push({
+          id: conn.target,
+          label: conn.target,
+          details: null
+        });
+      }
+
+      // 雙向防重建立邊
+      const edgeExists = db.edges.some(
+        e => (e.from === targetWord && e.to === conn.target) ||
+             (e.from === conn.target && e.to === targetWord)
+      );
+      if (!edgeExists) {
+        db.edges.push({
+          from: targetWord,
+          to: conn.target,
+          type: conn.type || '血緣'
+        });
+      }
+    }
+  }
+
+  const success = writeDatabase(db);
+  if (success) {
+    console.log(`✏️ Manually updated details for "${targetWord}"`);
+    res.json({ success: true, graph: db, target: node });
+  } else {
+    res.status(500).json({ error: '寫入資料庫失敗，請重試。' });
   }
 });
 
@@ -237,4 +425,5 @@ app.use('/hanzi/api', router);
 app.listen(PORT, () => {
   console.log(`🏛️ Hanzi Gene Database server running at http://localhost:${PORT}`);
   console.log(`🌐 Accessible via subpath at http://localhost:${PORT}/hanzi`);
+  scheduleAutoCrawl(10000);
 });

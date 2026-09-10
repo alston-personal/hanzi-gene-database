@@ -7,3 +7,5 @@ node_modules/
 # AgentOS Data Layer Symlinks
 STATUS.md
 memory
+
+memory/

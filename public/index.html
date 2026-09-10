@@ -9,9 +9,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@300;400;500;700;900&family=Inter:wght@300;400;500;600;700&family=Noto+Sans+TC:wght@300;400;500;700&display=swap" rel="stylesheet" />
   <!-- Vis-Network -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/vis/4.21.0/vis.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/vis/4.21.0/vis.js"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/vis/4.21.0/vis.min.css" />
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=20260701-11" />
 </head>
 <body>
 
@@ -25,6 +25,20 @@
       </div>
     </div>
     <div class="header-right">
+      <div class="search-bar">
+        <input id="node-search" class="node-search" type="search" placeholder="搜尋字或關係…" autocomplete="off" />
+        <button id="node-search-btn" class="search-btn" title="搜尋">
+          搜尋
+        </button>
+      </div>
+      <div class="mode-switch">
+        <div class="mode-switch-row">
+          <button id="graph-mode-btn" class="mode-btn active" title="顯示關係圖">關係圖</button>
+          <button id="timeline-toggle" class="mode-btn" title="顯示時間軸">時間軸</button>
+          <button id="reset-view-btn" class="mode-btn" title="重置球體視角">重置視角</button>
+        </div>
+        <span id="mode-hint" class="mode-hint">目前：關係圖模式</span>
+      </div>
       <div id="node-count-badge" class="stat-badge">
         <span id="node-count">0</span> 字 已解析
       </div>
@@ -36,6 +50,7 @@
 
     <!-- ── Left Panel: Input & Sidebar ── -->
     <aside class="sidebar" id="sidebar">
+      <div id="sidebar-resize-handle" class="sidebar-resize-handle" aria-hidden="true" title="拖曳調整左側欄寬度"></div>
       <!-- Input Section -->
       <section class="input-section glass-panel">
         <h2 class="panel-title">
@@ -48,7 +63,6 @@
             id="hanzi-input"
             class="hanzi-input"
             placeholder="輸入一個漢字…"
-            maxlength="1"
             autocomplete="off"
           />
           <button id="analyze-btn" class="analyze-btn" title="開始解析">
@@ -76,7 +90,10 @@
               <span id="detail-pinyin" class="detail-pinyin"></span>
               <span id="detail-sixia" class="detail-sixia-badge"></span>
               <span id="detail-period" class="detail-period"></span>
+              <span id="detail-first-record-source" class="detail-origin"></span>
+              <span id="detail-first-record-year" class="detail-origin-year"></span>
             </div>
+            <button id="edit-node-btn" class="edit-node-btn" title="指正此字數據">✏️ 指正數據</button>
           </div>
 
           <div class="detail-divider"></div>
@@ -98,6 +115,16 @@
           <div class="detail-section">
             <h3 class="detail-section-title">📖 最早文獻</h3>
             <blockquote id="detail-first-record" class="first-record-quote"></blockquote>
+          </div>
+
+          <div id="detail-surname-panel" class="detail-section surname-panel hidden">
+            <h3 class="detail-section-title">👤 姓氏 / 百家姓</h3>
+            <div id="detail-surname-content" class="surname-content"></div>
+          </div>
+
+          <div id="detail-group-panel" class="detail-section group-panel hidden">
+            <h3 class="detail-section-title">🧩 群組 / 類屬</h3>
+            <div id="detail-group-content" class="group-content"></div>
           </div>
 
           <div class="detail-divider"></div>
@@ -157,6 +184,80 @@
     </div>
   </main>
 
-  <script src="./main.js"></script>
+  <!-- ── Edit Modal ── -->
+  <div id="edit-modal" class="modal-overlay hidden">
+    <div class="modal-content glass-panel animate-zoom">
+      <div class="modal-header">
+        <h2 class="modal-title">✏️ 指正漢字數據: <span id="modal-target-glyph"></span></h2>
+        <button id="close-modal-btn" class="close-btn" title="關閉">&times;</button>
+      </div>
+      
+      <!-- Editor Tabs -->
+      <div class="editor-tabs">
+        <button id="tab-form-btn" class="tab-btn active">欄位編輯</button>
+        <button id="tab-json-btn" class="tab-btn">原始 JSON</button>
+      </div>
+
+      <!-- Tab Content: Form -->
+      <div id="tab-content-form" class="tab-pane active">
+        <div class="form-row-group">
+          <div class="form-group">
+            <label for="edit-pinyin">拼音/注音</label>
+            <input type="text" id="edit-pinyin" placeholder="如：yǐ / ㄧˇ" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="edit-sixia">造字法 (六書)</label>
+            <select id="edit-sixia">
+              <option value="象形">象形</option>
+              <option value="指事">指事</option>
+              <option value="會意">會意</option>
+              <option value="形聲">形聲</option>
+              <option value="轉注">轉注</option>
+              <option value="假借">假借</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row-group">
+          <div class="form-group">
+            <label for="edit-period">最早時期</label>
+            <input type="text" id="edit-period" placeholder="如：商代甲骨文" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="edit-first-source">最早文獻出處</label>
+            <input type="text" id="edit-first-source" placeholder="如：商代甲骨卜辭" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="edit-first-year">文獻年代</label>
+            <input type="text" id="edit-first-year" placeholder="如：約前13世紀" autocomplete="off" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="edit-structure">字形構形邏輯</label>
+          <textarea id="edit-structure" rows="3" placeholder="描述字形的構形邏輯與演變..."></textarea>
+        </div>
+        <div class="form-group">
+          <label for="edit-first-record">最早文獻記載與原句</label>
+          <textarea id="edit-first-record" rows="2" placeholder="指出傳世經典最古老的記載與原句，並附白話釋義..."></textarea>
+        </div>
+        <p class="form-help">💡 語義樹與字族關係屬進階巢狀欄位，請切換至「原始 JSON」標籤頁進行編輯。</p>
+      </div>
+
+      <!-- Tab Content: JSON -->
+      <div id="tab-content-json" class="tab-pane">
+        <div class="form-group">
+          <label for="edit-json-area">原始 JSON 數據檔案 (必須符合合法 JSON 語法格式)</label>
+          <textarea id="edit-json-area" class="code-textarea" rows="12" placeholder="輸入 JSON 內容..."></textarea>
+          <div id="json-error-msg" class="json-error hidden">⚠️ JSON 格式錯誤，請檢查雙引號或逗號。</div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="save-node-btn" class="modal-btn save-btn">儲存修改</button>
+        <button id="cancel-node-btn" class="modal-btn cancel-btn">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./main.js?v=20260701-14"></script>
 </body>
 </html>
